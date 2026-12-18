@@ -1,0 +1,105 @@
+name: Build Unsigned iOS IPA (iPad iOS 12.5.7)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-unsigned-ipa:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout Exported Unity Xcode Project
+        uses: actions/checkout@v4
+
+      - name: Cache Unity 2019.4.40f1c1 iOS Static Libraries
+        id: cache-unity-libs
+        uses: actions/cache@v4
+        with:
+          path: |
+            Libraries/libiPhone-lib.a
+            Libraries/libil2cpp.a
+          key: unity-2019.4.40f1c1-ios-libs-v1
+
+      - name: Fetch Unity 2019.4.40f1c1 iOS Static Libraries
+        if: steps.cache-unity-libs.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f "Libraries/libiPhone-lib.a" ] || [ ! -f "Libraries/libil2cpp.a" ]; then
+            PKG_URL="https://download.unitychina.cn/download_unity/bcafa7f80565/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1c1.pkg"
+            echo "Downloading Unity 2019.4.40f1c1 iOS Support pkg..."
+            curl -fSL --retry 5 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$PKG_URL"
+            rm -rf /tmp/unity-ios-pkg
+            pkgutil --expand-full /tmp/unity-ios.pkg /tmp/unity-ios-pkg
+            IPHONE_LIB=$(find /tmp/unity-ios-pkg -name "libiPhone-lib-il2cpp.a" -type f | head -n 1)
+            IL2CPP_LIB=$(find /tmp/unity-ios-pkg -name "libil2cpp-net40.a" -type f | head -n 1)
+            echo "Found IPHONE_LIB=$IPHONE_LIB"
+            echo "Found IL2CPP_LIB=$IL2CPP_LIB"
+            test -f "$IPHONE_LIB"
+            test -f "$IL2CPP_LIB"
+            mkdir -p Libraries
+            cp "$IPHONE_LIB" Libraries/libiPhone-lib.a
+            cp "$IL2CPP_LIB" Libraries/libil2cpp.a
+            rm -rf /tmp/unity-ios.pkg /tmp/unity-ios-pkg
+          fi
+          ls -lh Libraries/libiPhone-lib.a Libraries/libil2cpp.a
+          shasum -a 256 Libraries/libiPhone-lib.a Libraries/libil2cpp.a
+
+      - name: Select Earliest Xcode 16 (Compatible with iOS 12.0)
+        run: |
+          XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | head -n 1 || true)
+          if [ -n "$XCODE_16" ]; then
+            sudo xcode-select -s "$XCODE_16/Contents/Developer"
+          fi
+          xcodebuild -version
+
+      - name: Ensure Scripts Executable & Disable Bitcode
+        run: |
+          sed -i '' 's/\r$//' MapFileParser.sh process_symbols.sh 2>/dev/null || true
+          chmod +x MapFileParser.sh 2>/dev/null || true
+          chmod +x process_symbols.sh 2>/dev/null || true
+
+      - name: Compile Unity-iPhone (arm64, iOS 12.0, Unsigned)
+        run: |
+          OTHER_LDFLAGS='$(inherited)'
+          if echo 'int main(){return 0;}' | xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=12.0 -Wl,-ld_classic -x c - -o /tmp/ld_probe 2>/dev/null; then
+            OTHER_LDFLAGS='$(inherited) -Wl,-ld_classic'
+            echo "Using classic linker: $OTHER_LDFLAGS"
+          else
+            echo "Classic linker unavailable; using default linker"
+          fi
+          xcodebuild build \
+            -project Unity-iPhone.xcodeproj \
+            -scheme Unity-iPhone \
+            -sdk iphoneos \
+            -configuration Release \
+            -derivedDataPath ./DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=12.0 \
+            ENABLE_BITCODE=NO \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO \
+            CLANG_ENABLE_EXPLICIT_MODULES=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            OTHER_LDFLAGS="$OTHER_LDFLAGS"
+
+      - name: Package Unsigned .ipa
+        run: |
+          APP_PATH=$(find ./DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          echo "Found app: $APP_PATH"
+          test -d "$APP_PATH"
+          ls -la "$APP_PATH/Frameworks" 2>/dev/null || true
+          rm -rf Payload SchoolControl-Unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -q SchoolControl-Unsigned.ipa Payload
+          ls -lh SchoolControl-Unsigned.ipa
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchoolControl-Unsigned-IPA
+          path: SchoolControl-Unsigned.ipa
+          retention-days: 30
