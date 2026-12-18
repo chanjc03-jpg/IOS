@@ -13,29 +13,64 @@ jobs:
       - name: Checkout Exported Unity Xcode Project
         uses: actions/checkout@v4
 
-      - name: Restore Unity 2019.4.40f1 iOS Static Libraries Cache
+      - name: Restore Unity 2019.4.40f1c1 iOS Static Libraries Cache
         id: cache-unity-libs
         uses: actions/cache/restore@v4
         with:
           path: |
             Libraries/libiPhone-lib.a
             Libraries/libil2cpp.a
-          key: unity-2019.4.40f1-ios-libs-v2
+          key: unity-2019.4.40f1c1-ios-libs-v3
 
-      - name: Fetch Unity 2019.4.40f1 iOS Static Libraries
+      - name: Fetch Unity 2019.4.40f1c1 iOS Static Libraries
         if: steps.cache-unity-libs.outputs.cache-hit != 'true'
         run: |
+          set -e
           df -h
           if [ ! -f "Libraries/libiPhone-lib.a" ] || [ ! -f "Libraries/libil2cpp.a" ]; then
-            PRIMARY_URL="https://download.unity3d.com/download_unity/ffc62b691db5/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1.pkg"
-            FALLBACK_URL="https://download.unitychina.cn/download_unity/bcafa7f80565/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1c1.pkg"
-            echo "Downloading Unity 2019.4.40f1 iOS Support pkg from global CDN..."
-            if ! curl -fSL --retry 4 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$PRIMARY_URL"; then
-              echo "Primary CDN failed; falling back to Unity China CDN..."
-              curl -fSL --retry 4 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$FALLBACK_URL"
-            fi
-            ls -lh /tmp/unity-ios.pkg
-            rm -rf /tmp/unity-ios-xar /tmp/unity-ios-out
+            PKG_URL="https://download.unitychina.cn/download_unity/bcafa7f80565/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1c1.pkg"
+            rm -rf /tmp/unity-pkg-parts /tmp/unity-ios.pkg /tmp/unity-ios-xar /tmp/unity-ios-out
+            mkdir -p /tmp/unity-pkg-parts
+            echo "Downloading Unity 2019.4.40f1c1 iOS Support pkg (8 parallel range streams)..."
+            python3 -c 'import concurrent.futures, os, subprocess, sys, urllib.request
+          url = sys.argv[1]
+          out_dir = "/tmp/unity-pkg-parts"
+          req = urllib.request.Request(url, method="HEAD")
+          with urllib.request.urlopen(req, timeout=30) as r:
+              total = int(r.headers["Content-Length"])
+          print("Total pkg size:", total, flush=True)
+          n = 8
+          chunk = (total + n - 1) // n
+          def dl(i):
+              start = i * chunk
+              end = min(total - 1, (i + 1) * chunk - 1)
+              expected = end - start + 1
+              part = os.path.join(out_dir, f"part{i:02d}")
+              for attempt in range(1, 6):
+                  cmd = ["curl", "-fSL", "--connect-timeout", "30", "--speed-time", "30", "--speed-limit", "10240", "-r", f"{start}-{end}", "-o", part, url]
+                  rc = subprocess.run(cmd).returncode
+                  if rc == 0 and os.path.exists(part) and os.path.getsize(part) == expected:
+                      print(f"Part {i} OK ({expected} bytes)", flush=True)
+                      return part
+                  print(f"Part {i} retry {attempt} (rc={rc})", flush=True)
+              raise RuntimeError(f"Part {i} failed after 5 attempts")
+          with concurrent.futures.ThreadPoolExecutor(max_workers=n) as ex:
+              parts = list(ex.map(dl, range(n)))
+          with open("/tmp/unity-ios.pkg", "wb") as out:
+              for p in parts:
+                  with open(p, "rb") as f:
+                      while True:
+                          b = f.read(4 * 1024 * 1024)
+                          if not b:
+                              break
+                          out.write(b)
+                  os.remove(p)
+          actual = os.path.getsize("/tmp/unity-ios.pkg")
+          if actual != total:
+              raise RuntimeError(f"Combined size mismatch: {actual} != {total}")
+          print("Downloaded /tmp/unity-ios.pkg successfully:", actual, flush=True)
+          ' "$PKG_URL" || { echo "::error::Failed downloading Unity 2019.4.40f1c1 pkg from unitychina CDN"; exit 1; }
+
             pkgutil --expand /tmp/unity-ios.pkg /tmp/unity-ios-xar
             PAYLOAD=$(find /tmp/unity-ios-xar -name "Payload" -type f | head -n 1)
             mkdir -p /tmp/unity-ios-out
@@ -56,25 +91,25 @@ jobs:
             fi
             echo "Found IPHONE_LIB=$IPHONE_LIB"
             echo "Found IL2CPP_LIB=$IL2CPP_LIB"
-            test -f "$IPHONE_LIB"
-            test -f "$IL2CPP_LIB"
+            test -f "$IPHONE_LIB" || { echo "::error::Missing libiPhone-lib-il2cpp.a in 2019.4.40f1c1 pkg"; exit 1; }
+            test -f "$IL2CPP_LIB" || { echo "::error::Missing libil2cpp-net40.a in 2019.4.40f1c1 pkg"; exit 1; }
             mkdir -p Libraries
             cp "$IPHONE_LIB" Libraries/libiPhone-lib.a
             cp "$IL2CPP_LIB" Libraries/libil2cpp.a
-            rm -rf /tmp/unity-ios.pkg /tmp/unity-ios-xar /tmp/unity-ios-out
+            rm -rf /tmp/unity-pkg-parts /tmp/unity-ios.pkg /tmp/unity-ios-xar /tmp/unity-ios-out
           fi
           ls -lh Libraries/libiPhone-lib.a Libraries/libil2cpp.a
           shasum -a 256 Libraries/libiPhone-lib.a Libraries/libil2cpp.a
           df -h
 
-      - name: Save Unity 2019.4.40f1 iOS Static Libraries Cache
+      - name: Save Unity 2019.4.40f1c1 iOS Static Libraries Cache
         if: steps.cache-unity-libs.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
             Libraries/libiPhone-lib.a
             Libraries/libil2cpp.a
-          key: unity-2019.4.40f1-ios-libs-v2
+          key: unity-2019.4.40f1c1-ios-libs-v3
 
       - name: Select Earliest Xcode 16 (Compatible with iOS 12.0)
         run: |
