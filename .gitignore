@@ -1,0 +1,7 @@
+DerivedData/
+Payload/
+*.ipa
+.DS_Store
+.large_chunks/
+Libraries/libiPhone-lib.a
+Libraries/libil2cpp.a
