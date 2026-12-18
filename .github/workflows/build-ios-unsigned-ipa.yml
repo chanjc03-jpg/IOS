@@ -13,9 +13,9 @@ jobs:
       - name: Checkout Exported Unity Xcode Project
         uses: actions/checkout@v4
 
-      - name: Cache Unity 2019.4.40f1 iOS Static Libraries
+      - name: Restore Unity 2019.4.40f1 iOS Static Libraries Cache
         id: cache-unity-libs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             Libraries/libiPhone-lib.a
@@ -67,6 +67,15 @@ jobs:
           shasum -a 256 Libraries/libiPhone-lib.a Libraries/libil2cpp.a
           df -h
 
+      - name: Save Unity 2019.4.40f1 iOS Static Libraries Cache
+        if: steps.cache-unity-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            Libraries/libiPhone-lib.a
+            Libraries/libil2cpp.a
+          key: unity-2019.4.40f1-ios-libs-v2
+
       - name: Select Earliest Xcode 16 (Compatible with iOS 12.0)
         run: |
           XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | head -n 1 || true)
@@ -83,13 +92,15 @@ jobs:
 
       - name: Compile Unity-iPhone (arm64, iOS 12.0, Unsigned)
         run: |
-          OTHER_LDFLAGS='$(inherited)'
+          set -o pipefail
+          CLASSIC_LD=""
           if echo 'int main(){return 0;}' | xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=12.0 -Wl,-ld_classic -x c - -o /tmp/ld_probe 2>/dev/null; then
-            OTHER_LDFLAGS='$(inherited) -Wl,-ld_classic'
-            echo "Using classic linker: $OTHER_LDFLAGS"
+            CLASSIC_LD="-Wl,-ld_classic"
+            echo "Using classic linker via OTHER_LDFLAGS_FRAMEWORK=$CLASSIC_LD"
           else
             echo "Classic linker unavailable; using default linker"
           fi
+          set +e
           xcodebuild build \
             -project Unity-iPhone.xcodeproj \
             -scheme Unity-iPhone \
@@ -105,7 +116,17 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            OTHER_LDFLAGS="$OTHER_LDFLAGS"
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            OTHER_LDFLAGS_FRAMEWORK="$CLASSIC_LD" 2>&1 | tee /tmp/xcodebuild.log
+          XC_STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$XC_STATUS" -ne 0 ]; then
+            echo "=== XCODEBUILD ERROR SUMMARY ==="
+            grep -E "error:|fatal error:|Undefined symbols|ld:|Command .* failed" /tmp/xcodebuild.log | head -n 15 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit "$XC_STATUS"
+          fi
 
       - name: Package Unsigned .ipa
         run: |
