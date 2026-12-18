@@ -93,39 +93,60 @@ jobs:
       - name: Compile Unity-iPhone (arm64, iOS 12.0, Unsigned)
         run: |
           set -o pipefail
-          CLASSIC_LD=""
-          if echo 'int main(){return 0;}' | xcrun --sdk iphoneos clang -arch arm64 -mios-version-min=12.0 -Wl,-ld_classic -x c - -o /tmp/ld_probe 2>/dev/null; then
-            CLASSIC_LD="-Wl,-ld_classic"
-            echo "Using classic linker via OTHER_LDFLAGS_FRAMEWORK=$CLASSIC_LD"
+          run_xcbuild() {
+            local ld_flag="$1"
+            local log_file="$2"
+            echo "=== Running xcodebuild with OTHER_LDFLAGS_FRAMEWORK='${ld_flag}' ==="
+            set +e
+            xcodebuild build \
+              -project Unity-iPhone.xcodeproj \
+              -scheme Unity-iPhone \
+              -sdk iphoneos \
+              -configuration Release \
+              -derivedDataPath ./DerivedData \
+              ARCHS=arm64 \
+              ONLY_ACTIVE_ARCH=NO \
+              IPHONEOS_DEPLOYMENT_TARGET=12.0 \
+              ENABLE_BITCODE=NO \
+              ENABLE_USER_SCRIPT_SANDBOXING=NO \
+              CLANG_ENABLE_EXPLICIT_MODULES=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              EXPANDED_CODE_SIGN_IDENTITY="" \
+              OTHER_LDFLAGS_FRAMEWORK="$ld_flag" 2>&1 | tee "$log_file"
+            local st=${PIPESTATUS[0]}
+            set -e
+            return "$st"
+          }
+
+          if run_xcbuild "" /tmp/xcodebuild_default.log; then
+            echo "Build succeeded with default Xcode 16 linker!"
           else
-            echo "Classic linker unavailable; using default linker"
-          fi
-          set +e
-          xcodebuild build \
-            -project Unity-iPhone.xcodeproj \
-            -scheme Unity-iPhone \
-            -sdk iphoneos \
-            -configuration Release \
-            -derivedDataPath ./DerivedData \
-            ARCHS=arm64 \
-            ONLY_ACTIVE_ARCH=NO \
-            IPHONEOS_DEPLOYMENT_TARGET=12.0 \
-            ENABLE_BITCODE=NO \
-            ENABLE_USER_SCRIPT_SANDBOXING=NO \
-            CLANG_ENABLE_EXPLICIT_MODULES=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            EXPANDED_CODE_SIGN_IDENTITY="" \
-            OTHER_LDFLAGS_FRAMEWORK="$CLASSIC_LD" 2>&1 | tee /tmp/xcodebuild.log
-          XC_STATUS=${PIPESTATUS[0]}
-          set -e
-          if [ "$XC_STATUS" -ne 0 ]; then
-            echo "=== XCODEBUILD ERROR SUMMARY ==="
-            grep -E "error:|fatal error:|Undefined symbols|ld:|Command .* failed" /tmp/xcodebuild.log | head -n 15 | while IFS= read -r line; do
-              echo "::error::$line"
-            done
-            exit "$XC_STATUS"
+            echo "Default linker failed; retrying with -Wl,-ld_classic..."
+            if run_xcbuild "-Wl,-ld_classic" /tmp/xcodebuild_classic.log; then
+              echo "Build succeeded with -Wl,-ld_classic!"
+            else
+              python3 -c 'import re
+          for label, path in [("DEFAULT", "/tmp/xcodebuild_default.log"), ("CLASSIC", "/tmp/xcodebuild_classic.log")]:
+              try:
+                  lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+              except Exception:
+                  continue
+              out = []
+              for i, ln in enumerate(lines):
+                  if "Undefined symbols for architecture" in ln:
+                      out.extend(lines[i:i+12])
+                      break
+              if not out:
+                  out = [ln for ln in lines if re.search(r"(: error:|fatal error:|ld: )", ln) and "ld: warning:" not in ln][:6]
+              for ln in out[:4]:
+                  s = ln.strip()
+                  if s:
+                      print("::error::[" + label + "] " + s)
+          '
+              exit 65
+            fi
           fi
 
       - name: Package Unsigned .ipa
