@@ -13,26 +13,47 @@ jobs:
       - name: Checkout Exported Unity Xcode Project
         uses: actions/checkout@v4
 
-      - name: Cache Unity 2019.4.40f1c1 iOS Static Libraries
+      - name: Cache Unity 2019.4.40f1 iOS Static Libraries
         id: cache-unity-libs
         uses: actions/cache@v4
         with:
           path: |
             Libraries/libiPhone-lib.a
             Libraries/libil2cpp.a
-          key: unity-2019.4.40f1c1-ios-libs-v1
+          key: unity-2019.4.40f1-ios-libs-v2
 
-      - name: Fetch Unity 2019.4.40f1c1 iOS Static Libraries
+      - name: Fetch Unity 2019.4.40f1 iOS Static Libraries
         if: steps.cache-unity-libs.outputs.cache-hit != 'true'
         run: |
+          df -h
           if [ ! -f "Libraries/libiPhone-lib.a" ] || [ ! -f "Libraries/libil2cpp.a" ]; then
-            PKG_URL="https://download.unitychina.cn/download_unity/bcafa7f80565/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1c1.pkg"
-            echo "Downloading Unity 2019.4.40f1c1 iOS Support pkg..."
-            curl -fSL --retry 5 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$PKG_URL"
-            rm -rf /tmp/unity-ios-pkg
-            pkgutil --expand-full /tmp/unity-ios.pkg /tmp/unity-ios-pkg
-            IPHONE_LIB=$(find /tmp/unity-ios-pkg -name "libiPhone-lib-il2cpp.a" -type f | head -n 1)
-            IL2CPP_LIB=$(find /tmp/unity-ios-pkg -name "libil2cpp-net40.a" -type f | head -n 1)
+            PRIMARY_URL="https://download.unity3d.com/download_unity/ffc62b691db5/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1.pkg"
+            FALLBACK_URL="https://download.unitychina.cn/download_unity/bcafa7f80565/MacEditorTargetInstaller/UnitySetup-iOS-Support-for-Editor-2019.4.40f1c1.pkg"
+            echo "Downloading Unity 2019.4.40f1 iOS Support pkg from global CDN..."
+            if ! curl -fSL --retry 4 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$PRIMARY_URL"; then
+              echo "Primary CDN failed; falling back to Unity China CDN..."
+              curl -fSL --retry 4 --retry-delay 3 --connect-timeout 30 -o /tmp/unity-ios.pkg "$FALLBACK_URL"
+            fi
+            ls -lh /tmp/unity-ios.pkg
+            rm -rf /tmp/unity-ios-xar /tmp/unity-ios-out
+            pkgutil --expand /tmp/unity-ios.pkg /tmp/unity-ios-xar
+            PAYLOAD=$(find /tmp/unity-ios-xar -name "Payload" -type f | head -n 1)
+            mkdir -p /tmp/unity-ios-out
+            if [ -n "$PAYLOAD" ] && bsdtar -tf "$PAYLOAD" >/dev/null 2>&1; then
+              echo "Using selective bsdtar extraction from $PAYLOAD"
+              bsdtar -xf "$PAYLOAD" -C /tmp/unity-ios-out \
+                "*libiPhone-lib-il2cpp.a" \
+                "*libil2cpp-net40.a" || true
+            fi
+            IPHONE_LIB=$(find /tmp/unity-ios-out -name "libiPhone-lib-il2cpp.a" -type f | head -n 1)
+            IL2CPP_LIB=$(find /tmp/unity-ios-out -name "libil2cpp-net40.a" -type f | head -n 1)
+            if [ ! -f "$IPHONE_LIB" ] || [ ! -f "$IL2CPP_LIB" ]; then
+              echo "Selective extraction missed files; falling back to pkgutil --expand-full"
+              rm -rf /tmp/unity-ios-xar /tmp/unity-ios-out
+              pkgutil --expand-full /tmp/unity-ios.pkg /tmp/unity-ios-out
+              IPHONE_LIB=$(find /tmp/unity-ios-out -name "libiPhone-lib-il2cpp.a" -type f | head -n 1)
+              IL2CPP_LIB=$(find /tmp/unity-ios-out -name "libil2cpp-net40.a" -type f | head -n 1)
+            fi
             echo "Found IPHONE_LIB=$IPHONE_LIB"
             echo "Found IL2CPP_LIB=$IL2CPP_LIB"
             test -f "$IPHONE_LIB"
@@ -40,10 +61,11 @@ jobs:
             mkdir -p Libraries
             cp "$IPHONE_LIB" Libraries/libiPhone-lib.a
             cp "$IL2CPP_LIB" Libraries/libil2cpp.a
-            rm -rf /tmp/unity-ios.pkg /tmp/unity-ios-pkg
+            rm -rf /tmp/unity-ios.pkg /tmp/unity-ios-xar /tmp/unity-ios-out
           fi
           ls -lh Libraries/libiPhone-lib.a Libraries/libil2cpp.a
           shasum -a 256 Libraries/libiPhone-lib.a Libraries/libil2cpp.a
+          df -h
 
       - name: Select Earliest Xcode 16 (Compatible with iOS 12.0)
         run: |
