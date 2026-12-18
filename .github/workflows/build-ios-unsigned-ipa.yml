@@ -111,13 +111,30 @@ jobs:
             Libraries/libil2cpp.a
           key: unity-2019.4.40f1c1-ios-libs-v3
 
-      - name: Select Earliest Xcode 16 (Compatible with iOS 12.0)
+      - name: Select Working Xcode 16 (with iOS Platform Installed)
         run: |
-          XCODE_16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | head -n 1 || true)
-          if [ -n "$XCODE_16" ]; then
-            sudo xcode-select -s "$XCODE_16/Contents/Developer"
+          SELECTED=""
+          for XAPP in $(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -Vr); do
+            echo "Testing $XAPP..."
+            sudo xcode-select -s "$XAPP/Contents/Developer"
+            if xcrun ibtool --errors --warnings --notices --minimum-deployment-target 12.0 --target-device ipad --target-device iphone --compile /tmp/test_launch.storyboardc LaunchScreen-iPhone.storyboard >/tmp/ibtool_test.log 2>&1; then
+              echo "Selected working Xcode with iOS Platform: $XAPP"
+              SELECTED="$XAPP"
+              rm -rf /tmp/test_launch.storyboardc
+              break
+            else
+              echo "Skipping $XAPP (ibtool check failed):"
+              tail -n 5 /tmp/ibtool_test.log || true
+            fi
+          done
+          if [ -z "$SELECTED" ]; then
+            echo "No Xcode_16*.app passed ibtool check; falling back to latest Xcode_16 + downloadPlatform iOS"
+            XAPP=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -Vr | head -n 1 || true)
+            [ -n "$XAPP" ] && sudo xcode-select -s "$XAPP/Contents/Developer"
+            xcodebuild -downloadPlatform iOS || true
           fi
           xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Ensure Scripts Executable & Disable Bitcode
         run: |
@@ -137,6 +154,7 @@ jobs:
               -project Unity-iPhone.xcodeproj \
               -scheme Unity-iPhone \
               -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
               -configuration Release \
               -derivedDataPath ./DerivedData \
               ARCHS=arm64 \
